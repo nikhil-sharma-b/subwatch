@@ -64,6 +64,9 @@ fn main() -> Result<()> {
 }
 
 fn load_state(cache: &Cache, refresh_codex: bool) -> State {
+    if refresh_codex && let Ok(snapshot) = claude::query() {
+        let _ = cache.update(snapshot);
+    }
     if refresh_codex && let Ok(snapshot) = codex::query() {
         let _ = cache.update(snapshot);
     }
@@ -145,6 +148,17 @@ fn format_snapshot(snapshot: &QuotaSnapshot) -> String {
             window.used_percent
         ));
     }
+    for scoped in &snapshot.model_scoped {
+        let reset = scoped
+            .window
+            .resets_at
+            .map(local_time)
+            .unwrap_or_else(|| "unknown".to_owned());
+        lines.push(format!(
+            "7-day ({}): {:.0}% used, resets {reset}",
+            scoped.model, scoped.window.used_percent
+        ));
+    }
     lines.push(format!("Updated {}", local_time(snapshot.observed_at)));
     lines.join("\n")
 }
@@ -212,6 +226,7 @@ mod tests {
                 resets_at: None,
             }),
             secondary: None,
+            model_scoped: Vec::new(),
         });
         assert_eq!(waybar(&state)["class"], "stale");
         assert_eq!(waybar(&state)["text"], "C 20%");

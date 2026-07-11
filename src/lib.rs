@@ -4,4 +4,4 @@ pub mod codex;
 pub mod model;
 
 pub use cache::Cache;
-pub use model::{Provider, QuotaSnapshot, QuotaWindow, State};
+pub use model::{ModelQuotaWindow, Provider, QuotaSnapshot, QuotaWindow, State};

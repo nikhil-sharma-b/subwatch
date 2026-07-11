@@ -7,8 +7,8 @@ Claude Code and Codex quota collection, CLI output, and a persistent Waybar modu
 
 - Codex: queries the official local `codex app-server` JSON-RPC interface. Subwatch
   never reads Codex credentials.
-- Claude Code: receives the official status-line JSON on stdin. Claude offers no
-  standalone quota query, so this is the last observation from an active session.
+- Claude Code: receives official status-line JSON and queries the official
+  zero-token `/usage` command for model-specific weekly limits such as Fable.
 
 Claude observations remain visible indefinitely. They receive the `stale` class
 after 24 hours.

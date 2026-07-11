@@ -39,6 +39,14 @@ pub struct QuotaSnapshot {
     pub observed_at: DateTime<Utc>,
     pub primary: Option<QuotaWindow>,
     pub secondary: Option<QuotaWindow>,
+    #[serde(default)]
+    pub model_scoped: Vec<ModelQuotaWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelQuotaWindow {
+    pub model: String,
+    pub window: QuotaWindow,
 }
 
 impl QuotaSnapshot {

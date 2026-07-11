@@ -86,6 +86,7 @@ mod tests {
                 observed_at: Utc::now(),
                 primary: None,
                 secondary: None,
+                model_scoped: Vec::new(),
             })
             .unwrap();
         assert!(cache.load().unwrap().claude.is_some());

@@ -93,6 +93,7 @@ pub fn parse_result(result: &Value) -> Result<QuotaSnapshot> {
         observed_at: Utc::now(),
         primary,
         secondary,
+        model_scoped: Vec::new(),
     })
 }
 
