@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -11,7 +12,11 @@ use serde_json::{Value, json};
 use crate::{Provider, QuotaSnapshot, QuotaWindow};
 
 pub fn query() -> Result<QuotaSnapshot> {
-    let mut child = Command::new("codex")
+    query_with(OsStr::new("codex"))
+}
+
+pub fn query_with(command: &OsStr) -> Result<QuotaSnapshot> {
+    let mut child = Command::new(command)
         .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -98,11 +103,13 @@ pub fn parse_result(result: &Value) -> Result<QuotaSnapshot> {
 }
 
 fn parse_window(value: Option<&Value>) -> Result<Option<QuotaWindow>> {
-    let Some(value) = value else { return Ok(None) };
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
     let used_percent = value
         .get("usedPercent")
         .and_then(Value::as_f64)
-        .context("Codex quota window has no numeric usedPercent")?;
+        .with_context(|| format!("Codex quota window has no numeric usedPercent: {value}"))?;
     let duration_minutes = value.get("windowDurationMins").and_then(Value::as_u64);
     let resets_at = match value.get("resetsAt").and_then(Value::as_i64) {
         Some(timestamp) => Some(
@@ -127,5 +134,22 @@ mod tests {
     fn parses_rate_limit_result() {
         let snapshot = parse_result(&json!({"rateLimits": {"primary": {"usedPercent": 25.0, "windowDurationMins": 300, "resetsAt": 1783790000}, "secondary": {"usedPercent": 10.0, "windowDurationMins": 10080, "resetsAt": 1784300000}}})).unwrap();
         assert_eq!(snapshot.headline_percent(), Some(25));
+    }
+
+    #[test]
+    fn ignores_null_rate_limit_window() {
+        let snapshot = parse_result(&json!({
+            "rateLimits": {
+                "primary": null,
+                "secondary": {
+                    "usedPercent": 10,
+                    "windowDurationMins": 10080,
+                    "resetsAt": 1784300000
+                }
+            }
+        }))
+        .unwrap();
+        assert!(snapshot.primary.is_none());
+        assert_eq!(snapshot.secondary.unwrap().used_percent, 10.0);
     }
 }

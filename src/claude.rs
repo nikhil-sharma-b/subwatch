@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -28,7 +29,11 @@ pub fn parse(input: &str) -> Result<QuotaSnapshot> {
 }
 
 pub fn query() -> Result<QuotaSnapshot> {
-    let output = Command::new("claude")
+    query_with(OsStr::new("claude"))
+}
+
+pub fn query_with(command: &OsStr) -> Result<QuotaSnapshot> {
+    let output = Command::new(command)
         .args(["-p", "/usage", "--output-format", "json"])
         .output()
         .context("cannot run `claude -p /usage`")?;
@@ -104,8 +109,10 @@ fn parse_reset(value: &str) -> Option<chrono::DateTime<Utc>> {
     let (date_time, zone) = value.rsplit_once(" (")?;
     let zone = zone.strip_suffix(')')?.parse::<Tz>().ok()?;
     let year = Utc::now().year();
-    let parsed =
-        NaiveDateTime::parse_from_str(&format!("{date_time} {year}"), "%b %d, %I:%M%P %Y").ok()?;
+    let value = format!("{date_time} {year}");
+    let parsed = ["%b %d, %I:%M%P %Y", "%b %d at %I:%M%P %Y"]
+        .into_iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(&value, format).ok())?;
     let mut zoned = zone.from_local_datetime(&parsed).single()?;
     if zoned.with_timezone(&Utc) < Utc::now() - chrono::Duration::days(2) {
         zoned = zone
@@ -156,5 +163,13 @@ mod tests {
         assert_eq!(snapshot.model_scoped[0].model, "Fable");
         assert_eq!(snapshot.model_scoped[0].window.used_percent, 12.0);
         assert!(snapshot.model_scoped[0].window.resets_at.is_some());
+    }
+
+    #[test]
+    fn parses_reset_with_at_separator() {
+        let snapshot =
+            parse_usage("Current session: 7% used · resets Jul 13 at 5:29pm (Asia/Calcutta)")
+                .unwrap();
+        assert!(snapshot.primary.unwrap().resets_at.is_some());
     }
 }

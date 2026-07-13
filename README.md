@@ -1,7 +1,8 @@
 # subwatch
 
 Cross-platform monitor for AI subscription quota windows. Current release provides
-Claude Code and Codex quota collection, CLI output, and a persistent Waybar module.
+Claude Code and Codex quota collection, CLI output, a macOS menu bar app, and a
+persistent Waybar module.
 
 ## Data sources
 
@@ -21,6 +22,28 @@ Requires a current Rust toolchain and the provider CLIs you use.
 cargo install --path .
 subwatch doctor
 ```
+
+### macOS menu bar
+
+Build the local unsigned app and open it:
+
+```sh
+./scripts/package-macos.sh
+open target/release/Subwatch.app
+```
+
+Subwatch runs without a Dock icon. The menu bar title shows both primary usage
+values, such as `C 42% · X 25%`. Its menu shows every quota window and reset,
+refresh errors, a manual refresh action, and a quit action. Usage refreshes when
+the app launches and every five minutes.
+
+Finder-launched apps receive a restricted `PATH`. Subwatch searches the inherited
+path plus `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`,
+and `~/.npm-global/bin` for provider CLIs. A provider remains visible from cache
+and reports a refresh error if its CLI cannot be found.
+
+The generated app is unsigned and built for the current Mac architecture. macOS
+may require approval from System Settings when it is first opened.
 
 ## Claude Code
 
@@ -92,12 +115,12 @@ Implemented:
 - Claude Code status-line ingestion
 - Codex App Server quota query
 - Human and JSON CLI output
+- Native macOS menu bar app
 - Waybar text, tooltip, and threshold classes
 - Dependency/provider diagnostics
 
 Planned:
 
-- macOS menu-bar adapter
 - Windows notification-area adapter
 - Configurable thresholds and stale interval
 - Native packages and signed release artifacts

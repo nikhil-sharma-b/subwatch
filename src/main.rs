@@ -4,10 +4,11 @@ use std::thread;
 use std::time::Duration as StdDuration;
 
 use anyhow::Result;
-use chrono::{DateTime, Local, Utc};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
 use serde_json::json;
-use subwatch::{Cache, QuotaSnapshot, State, claude, codex};
+use subwatch::presentation::{format_snapshot, status_class_at, status_title_at, tooltip};
+use subwatch::{Cache, State, claude, codex, refresh};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -64,110 +65,20 @@ fn main() -> Result<()> {
 }
 
 fn load_state(cache: &Cache, refresh_codex: bool) -> State {
-    if refresh_codex && let Ok(snapshot) = claude::query() {
-        let _ = cache.update(snapshot);
+    if refresh_codex {
+        refresh::refresh(cache).state
+    } else {
+        cache.load().unwrap_or_default()
     }
-    if refresh_codex && let Ok(snapshot) = codex::query() {
-        let _ = cache.update(snapshot);
-    }
-    cache.load().unwrap_or_default()
 }
 
 fn waybar(state: &State) -> serde_json::Value {
     let now = Utc::now();
-    let snapshots = [state.claude.as_ref(), state.codex.as_ref()];
-    let text = snapshots
-        .iter()
-        .flatten()
-        .filter_map(|snapshot| {
-            snapshot
-                .headline_percent()
-                .map(|used| format!("{} {used}%", snapshot.provider.short()))
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let stale = snapshots
-        .iter()
-        .flatten()
-        .any(|snapshot| snapshot.is_stale_at(now));
-    let max_used = snapshots
-        .iter()
-        .flatten()
-        .filter_map(|snapshot| snapshot.headline_percent())
-        .max()
-        .unwrap_or(0);
-    let class = if stale || text.is_empty() {
-        "stale"
-    } else if max_used >= 90 {
-        "critical"
-    } else if max_used >= 75 {
-        "warning"
-    } else {
-        "normal"
-    };
-    json!({"text": if text.is_empty() { "AI ?" } else { &text }, "tooltip": tooltip(state), "class": class})
-}
-
-fn tooltip(state: &State) -> String {
-    [
-        ("Claude", state.claude.as_ref()),
-        ("Codex", state.codex.as_ref()),
-    ]
-    .iter()
-    .map(|(provider, snapshot)| match snapshot {
-        Some(snapshot) => format_snapshot(snapshot),
-        None => format!("{provider}: unavailable"),
+    json!({
+        "text": status_title_at(state, now),
+        "tooltip": tooltip(state),
+        "class": status_class_at(state, now),
     })
-    .collect::<Vec<_>>()
-    .join("\n\n")
-}
-
-fn format_snapshot(snapshot: &QuotaSnapshot) -> String {
-    let stale = if snapshot.is_stale_at(Utc::now()) {
-        " (stale)"
-    } else {
-        ""
-    };
-    let mut lines = vec![format!("{}{}", snapshot.provider.label(), stale)];
-    for window in [&snapshot.primary, &snapshot.secondary]
-        .into_iter()
-        .flatten()
-    {
-        let duration = match window.duration_minutes {
-            Some(300) => "5-hour".to_owned(),
-            Some(10_080) => "7-day".to_owned(),
-            Some(minutes) => format!("{minutes}-minute"),
-            None => "Quota".to_owned(),
-        };
-        let reset = window
-            .resets_at
-            .map(local_time)
-            .unwrap_or_else(|| "unknown".to_owned());
-        lines.push(format!(
-            "{duration}: {:.0}% used, resets {reset}",
-            window.used_percent
-        ));
-    }
-    for scoped in &snapshot.model_scoped {
-        let reset = scoped
-            .window
-            .resets_at
-            .map(local_time)
-            .unwrap_or_else(|| "unknown".to_owned());
-        lines.push(format!(
-            "7-day ({}): {:.0}% used, resets {reset}",
-            scoped.model, scoped.window.used_percent
-        ));
-    }
-    lines.push(format!("Updated {}", local_time(snapshot.observed_at)));
-    lines.join("\n")
-}
-
-fn local_time(value: DateTime<Utc>) -> String {
-    value
-        .with_timezone(&Local)
-        .format("%-d %B, %Y %H:%M")
-        .to_string()
 }
 
 fn print_human(state: &State) {
@@ -210,7 +121,7 @@ fn doctor(cache: &Cache) {
 #[cfg(test)]
 mod tests {
     use chrono::Duration;
-    use subwatch::{Provider, QuotaWindow};
+    use subwatch::{Provider, QuotaSnapshot, QuotaWindow};
 
     use super::*;
 
