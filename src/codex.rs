@@ -1,5 +1,7 @@
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -60,11 +62,24 @@ pub fn query_with(command: &OsStr) -> Result<QuotaSnapshot> {
     if let Some(error) = response.get("error") {
         bail!("Codex App Server error: {error}");
     }
-    parse_result(
+    let mut snapshot = parse_result(
         response
             .get("result")
             .context("Codex response has no result")?,
-    )
+    )?;
+    if let Some(persisted) = latest_session_snapshot() {
+        prefer_higher_active_usage(
+            &mut snapshot.primary,
+            persisted.primary,
+            snapshot.observed_at,
+        );
+        prefer_higher_active_usage(
+            &mut snapshot.secondary,
+            persisted.secondary,
+            snapshot.observed_at,
+        );
+    }
+    Ok(snapshot)
 }
 
 fn send(stdin: &mut impl Write, value: Value) -> Result<()> {
@@ -126,6 +141,92 @@ fn parse_window(value: Option<&Value>) -> Result<Option<QuotaWindow>> {
     }))
 }
 
+fn latest_session_snapshot() -> Option<QuotaSnapshot> {
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))?;
+    let latest = latest_jsonl(&codex_home.join("sessions"))?;
+    let file = fs::File::open(latest).ok()?;
+    BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| parse_session_line(&line))
+        .last()
+}
+
+fn latest_jsonl(directory: &Path) -> Option<PathBuf> {
+    let mut latest = None;
+    let mut directories = vec![directory.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).ok()?.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                if latest
+                    .as_ref()
+                    .is_none_or(|(_, latest_modified)| modified > *latest_modified)
+                {
+                    latest = Some((path, modified));
+                }
+            }
+        }
+    }
+    latest.map(|(path, _)| path)
+}
+
+fn parse_session_line(line: &str) -> Option<QuotaSnapshot> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let rate_limits = value.pointer("/payload/rate_limits")?;
+    if rate_limits.get("limit_id").and_then(Value::as_str) != Some("codex") {
+        return None;
+    }
+    let observed_at = value
+        .get("timestamp")
+        .and_then(Value::as_str)?
+        .parse()
+        .ok()?;
+    Some(QuotaSnapshot {
+        provider: Provider::Codex,
+        observed_at,
+        primary: parse_session_window(rate_limits.get("primary")),
+        secondary: parse_session_window(rate_limits.get("secondary")),
+        model_scoped: Vec::new(),
+    })
+}
+
+fn parse_session_window(value: Option<&Value>) -> Option<QuotaWindow> {
+    let value = value?;
+    Some(QuotaWindow {
+        used_percent: value.get("used_percent")?.as_f64()?,
+        duration_minutes: value.get("window_minutes").and_then(Value::as_u64),
+        resets_at: value
+            .get("resets_at")
+            .and_then(Value::as_i64)
+            .and_then(|timestamp| Utc.timestamp_opt(timestamp, 0).single()),
+    })
+}
+
+fn prefer_higher_active_usage(
+    current: &mut Option<QuotaWindow>,
+    persisted: Option<QuotaWindow>,
+    observed_at: chrono::DateTime<Utc>,
+) {
+    let (Some(current), Some(persisted)) = (current.as_mut(), persisted) else {
+        return;
+    };
+    let Some(reset) = persisted.resets_at else {
+        return;
+    };
+    if reset > observed_at && persisted.used_percent > current.used_percent {
+        *current = persisted;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +252,12 @@ mod tests {
         .unwrap();
         assert!(snapshot.primary.is_none());
         assert_eq!(snapshot.secondary.unwrap().used_percent, 10.0);
+    }
+
+    #[test]
+    fn parses_persisted_session_rate_limits() {
+        let snapshot = parse_session_line(r#"{"timestamp":"2026-07-11T05:20:21.437Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":50.0,"window_minutes":300,"resets_at":1783788581},"secondary":{"used_percent":14.0,"window_minutes":10080,"resets_at":1784355092}}}}"#).unwrap();
+        assert_eq!(snapshot.primary.unwrap().used_percent, 50.0);
+        assert_eq!(snapshot.secondary.unwrap().used_percent, 14.0);
     }
 }

@@ -6,8 +6,9 @@ persistent Waybar module.
 
 ## Data sources
 
-- Codex: queries the official local `codex app-server` JSON-RPC interface. Subwatch
-  never reads Codex credentials.
+- Codex: queries the official local `codex app-server` JSON-RPC interface and uses
+  rate-limit observations from the latest local Codex session as a freshness floor.
+  Subwatch never reads Codex credentials.
 - Claude Code: receives official status-line JSON and queries the official
   zero-token `/usage` command for model-specific weekly limits such as Fable.
 
@@ -127,5 +128,6 @@ Planned:
 
 ## Security
 
-Subwatch does not read, store, or transmit OAuth tokens, API keys, prompts, or
-session content. Cache files are created with mode `0600` on Unix.
+Subwatch does not read, store, or transmit OAuth tokens or API keys. It scans the
+latest Codex session JSONL for rate-limit fields; prompt and response fields are
+discarded. Cache files contain quota data only and use mode `0600` on Unix.
