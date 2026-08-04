@@ -102,7 +102,11 @@ fn preserve_unreset_usage(
     ) else {
         return;
     };
-    if previous_reset > observed_at && current.used_percent < previous.used_percent {
+    if previous_reset > observed_at
+        && current.duration_minutes == previous.duration_minutes
+        && current.resets_at == previous.resets_at
+        && current.used_percent < previous.used_percent
+    {
         *current = previous.clone();
     }
 }
@@ -132,15 +136,28 @@ mod tests {
     #[test]
     fn ignores_codex_usage_regression_before_reset() {
         let now = Utc::now();
+        let reset = now + Duration::hours(2);
         let mut state = State::default();
-        state.set(codex_snapshot(now, 50.0, now + Duration::hours(2)));
-        state.set(codex_snapshot(
-            now + Duration::minutes(1),
-            6.0,
-            now + Duration::hours(3),
-        ));
+        state.set(codex_snapshot(now, 50.0, reset));
+        state.set(codex_snapshot(now + Duration::minutes(1), 6.0, reset));
 
         assert_eq!(state.codex.unwrap().primary.unwrap().used_percent, 50.0);
+    }
+
+    #[test]
+    fn accepts_codex_usage_drop_for_different_reset_window() {
+        let now = Utc::now();
+        let mut state = State::default();
+        state.set(codex_snapshot(now, 35.0, now + Duration::hours(12)));
+        state.set(codex_snapshot(
+            now + Duration::minutes(1),
+            13.0,
+            now + Duration::days(4),
+        ));
+
+        let current = state.codex.unwrap().primary.unwrap();
+        assert_eq!(current.used_percent, 13.0);
+        assert_eq!(current.resets_at, Some(now + Duration::days(4)));
     }
 
     #[test]

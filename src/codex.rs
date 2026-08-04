@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{TimeZone, Utc};
 use serde_json::{Value, json};
 
-use crate::{Provider, QuotaSnapshot, QuotaWindow};
+use crate::{ModelQuotaWindow, Provider, QuotaSnapshot, QuotaWindow};
 
 pub fn query() -> Result<QuotaSnapshot> {
     query_with(OsStr::new("codex"))
@@ -105,7 +105,26 @@ pub fn parse_result(result: &Value) -> Result<QuotaSnapshot> {
     let limits = result.get("rateLimits").unwrap_or(result);
     let primary = parse_window(limits.get("primary"))?;
     let secondary = parse_window(limits.get("secondary"))?;
-    if primary.is_none() && secondary.is_none() {
+    let mut model_scoped = Vec::new();
+    if let Some(by_limit_id) = result.get("rateLimitsByLimitId").and_then(Value::as_object) {
+        for (limit_id, limits) in by_limit_id {
+            if limit_id == "codex" || limits.get("limitId").and_then(Value::as_str) == Some("codex")
+            {
+                continue;
+            }
+            let window =
+                parse_window(limits.get("primary"))?.or(parse_window(limits.get("secondary"))?);
+            if let Some(window) = window {
+                let model = limits
+                    .get("limitName")
+                    .and_then(Value::as_str)
+                    .unwrap_or(limit_id)
+                    .to_owned();
+                model_scoped.push(ModelQuotaWindow { model, window });
+            }
+        }
+    }
+    if primary.is_none() && secondary.is_none() && model_scoped.is_empty() {
         bail!("Codex response contains no quota windows");
     }
     Ok(QuotaSnapshot {
@@ -113,7 +132,7 @@ pub fn parse_result(result: &Value) -> Result<QuotaSnapshot> {
         observed_at: Utc::now(),
         primary,
         secondary,
-        model_scoped: Vec::new(),
+        model_scoped,
     })
 }
 
@@ -222,7 +241,11 @@ fn prefer_higher_active_usage(
     let Some(reset) = persisted.resets_at else {
         return;
     };
-    if reset > observed_at && persisted.used_percent > current.used_percent {
+    if reset > observed_at
+        && current.duration_minutes == persisted.duration_minutes
+        && current.resets_at == persisted.resets_at
+        && persisted.used_percent > current.used_percent
+    {
         *current = persisted;
     }
 }
@@ -235,6 +258,66 @@ mod tests {
     fn parses_rate_limit_result() {
         let snapshot = parse_result(&json!({"rateLimits": {"primary": {"usedPercent": 25.0, "windowDurationMins": 300, "resetsAt": 1783790000}, "secondary": {"usedPercent": 10.0, "windowDurationMins": 10080, "resetsAt": 1784300000}}})).unwrap();
         assert_eq!(snapshot.headline_percent(), Some(25));
+    }
+
+    #[test]
+    fn parses_model_scoped_rate_limits() {
+        let snapshot = parse_result(&json!({
+            "rateLimits": {
+                "limitId": "codex",
+                "primary": {
+                    "usedPercent": 13,
+                    "windowDurationMins": 10080,
+                    "resetsAt": 1786210200
+                },
+                "secondary": null
+            },
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "limitId": "codex",
+                    "limitName": null,
+                    "primary": {
+                        "usedPercent": 13,
+                        "windowDurationMins": 10080,
+                        "resetsAt": 1786210200
+                    }
+                },
+                "codex_spark": {
+                    "limitId": "codex_spark",
+                    "limitName": "GPT-5.3-Codex-Spark",
+                    "primary": {
+                        "usedPercent": 0,
+                        "windowDurationMins": 10080,
+                        "resetsAt": 1786469220
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        assert_eq!(snapshot.headline_percent(), Some(13));
+        assert_eq!(snapshot.model_scoped.len(), 1);
+        assert_eq!(snapshot.model_scoped[0].model, "GPT-5.3-Codex-Spark");
+        assert_eq!(snapshot.model_scoped[0].window.used_percent, 0.0);
+    }
+
+    #[test]
+    fn session_usage_floor_requires_same_window() {
+        let observed_at = Utc.timestamp_opt(1785840000, 0).unwrap();
+        let mut current = Some(QuotaWindow {
+            used_percent: 13.0,
+            duration_minutes: Some(10_080),
+            resets_at: Utc.timestamp_opt(1786210200, 0).single(),
+        });
+        let persisted = Some(QuotaWindow {
+            used_percent: 35.0,
+            duration_minutes: Some(10_080),
+            resets_at: Utc.timestamp_opt(1785949920, 0).single(),
+        });
+
+        prefer_higher_active_usage(&mut current, persisted, observed_at);
+
+        assert_eq!(current.unwrap().used_percent, 13.0);
     }
 
     #[test]
