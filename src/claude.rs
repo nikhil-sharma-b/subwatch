@@ -52,7 +52,7 @@ pub fn query_with(command: &OsStr) -> Result<QuotaSnapshot> {
 
 pub fn parse_usage(result: &str) -> Result<QuotaSnapshot> {
     let line_pattern = Regex::new(
-        r"^Current (session|week \(all models\)|week \(([^)]+)\)): ([0-9.]+)% used(?: . resets (.+))?$",
+        r"^Current (session|week \(all models\)|week \(([^)]+)\)): ([0-9.]+)% used(?:.*? resets (.+))?$",
     )?;
     let mut primary = None;
     let mut secondary = None;
@@ -171,5 +171,16 @@ mod tests {
             parse_usage("Current session: 7% used · resets Jul 13 at 5:29pm (Asia/Calcutta)")
                 .unwrap();
         assert!(snapshot.primary.unwrap().resets_at.is_some());
+    }
+
+    #[test]
+    fn parses_reset_after_elapsed_window() {
+        let snapshot = parse_usage(
+            "Current session: 0% used · 6m of 5h · resets Dec 15 at 3:30pm (Asia/Calcutta)",
+        )
+        .unwrap();
+        let primary = snapshot.primary.unwrap();
+        assert_eq!(primary.used_percent, 0.0);
+        assert!(primary.resets_at.is_some());
     }
 }
