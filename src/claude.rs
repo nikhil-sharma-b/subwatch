@@ -34,7 +34,14 @@ pub fn query() -> Result<QuotaSnapshot> {
 
 pub fn query_with(command: &OsStr) -> Result<QuotaSnapshot> {
     let output = Command::new(command)
-        .args(["-p", "/usage", "--output-format", "json"])
+        // Polled every few minutes, so don't leave a saved session behind each time.
+        .args([
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+        ])
         .output()
         .context("cannot run `claude -p /usage`")?;
     if !output.status.success() {
